@@ -36,7 +36,7 @@ Current code defaults to 100 credits per pack and meters Personal Network, Compa
 
 **Account Learning testing (no Stripe purchase required):**
 1. **Preferred:** founder grant on `/operator/dashboard` → Founder grant (calls `grantCredits` → `rmf_credit_ledger`).
-2. **Optional:** first-OAuth `signup_grant` via `RMF_SIGNUP_CREDITS` (default **100**; set `0` to disable). Same `grantCredits` path; does not increment `lifetime_purchased`.
+2. **Optional:** first-OAuth `signup_grant` via `RMF_SIGNUP_CREDITS` (default **5**; set `0` to disable). Same `grantCredits` path; does not increment `lifetime_purchased`. Existing 100-credit grants are final and remain unchanged; no top-up or clawback when the trial amount changes.
 
 After bootstrap/grant is spent, Actions return `credits_required` / HTTP 402 until a pack is bought (`createCreditCheckoutSession` → webhook → `grantCredits`) or another operator grant is applied.
 
