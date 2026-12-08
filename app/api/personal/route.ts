@@ -3,7 +3,7 @@ import { currentOAuthUser } from "../../../lib/supabaseAuth";
 import { consumeCredits, creditBalance, ensureSignupCreditGrant } from "../../../lib/stripeBilling";
 import { PERSONAL_ACTION_COST, REPORT_ACTION_COST, connections, history, savedItems, updateProfile } from "../../../lib/personalNetwork";
 import { recordLearningWrite } from "../../../lib/accountLearningPipeline";
-import { readProfileUnified, syncPersonalProfileToLegacy } from "../../../lib/accountLearningSync";
+import { readProfileUnified } from "../../../lib/accountLearningSync";
 import { shapePersonalProfilePayload } from "../../../lib/accountLearningShape";
 import { synthesizeWhatWorksForMe } from "../../../lib/whatWorksForMe";
 
@@ -40,7 +40,7 @@ export async function GET(req:NextRequest){
 export async function POST(req:NextRequest){
  const u=await user(req); if(!u)return NextResponse.json({ok:false,error:"oauth_required"},{status:401}); const b=await req.json().catch(()=>({})); const op=String(b.operation||""); const d=await charge(u.id,PERSONAL_ACTION_COST,op||"personal:write"); if(d)return d; let result:any;
  if(op==="update_profile"){
-  result=await updateProfile(u.id,b.profile&&typeof b.profile==="object"?b.profile:{}); const doc=(result?.profile&&typeof result.profile==="object"?result.profile:b.profile)||{}; await syncPersonalProfileToLegacy(u.id,doc as Record<string,unknown>); const pipeline=await recordLearningWrite({userId:u.id,kind:"preference",data:doc as Record<string,unknown>,requireMeaningfulPreference:true}); result={...result,shaped:shapePersonalProfilePayload(result),interaction:pipeline.interaction,recommendation:pipeline.recommendation}; console.info("[account-learning:updatePersonalNetwork]",{operation:op,found:true,interaction_id:pipeline.interaction?.id??null});
+  result=await updateProfile(u.id,b.profile&&typeof b.profile==="object"?b.profile:{}); const doc=(result?.profile&&typeof result.profile==="object"?result.profile:b.profile)||{}; const pipeline=await recordLearningWrite({userId:u.id,kind:"preference",data:doc as Record<string,unknown>,requireMeaningfulPreference:true}); result={...result,shaped:shapePersonalProfilePayload(result),interaction:pipeline.interaction,recommendation:pipeline.recommendation}; console.info("[account-learning:updatePersonalNetwork]",{operation:op,found:true,interaction_id:pipeline.interaction?.id??null});
  } else if(op==="save_interaction"){
   const data=b.data&&typeof b.data==="object"?b.data:{}; const pipeline=await recordLearningWrite({userId:u.id,kind:String(b.kind||"chat"),summary:String(b.summary||"").slice(0,1000),data}); result={...pipeline.interaction,...pipeline};
  } else if(op==="save_recommendation"){
