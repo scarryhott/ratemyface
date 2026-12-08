@@ -40,3 +40,19 @@ describe("customer MCP entitlement boundary",()=>{
     assert.match(owner,/if\(!expected.trim\(\)\)return false/);
   });
 });
+
+describe("billing closure",()=>{
+  it("commits balance updates and ledger writes together and only marks Stripe events after fulfillment",()=>{
+    const billing=readFileSync("lib/stripeBilling.ts","utf8");
+    for(const [start,end] of [["export async function grantCredits","/** Idempotent optional signup grant"],["export async function consumeCredits","export async function getEntitlements"]]){
+      const part=billing.slice(billing.indexOf(start),billing.indexOf(end,billing.indexOf(start)));
+      assert.match(part,/return db\(\)\.begin/);
+      assert.match(part,/pg_advisory_xact_lock/);
+      assert.match(part,/credit_reference_conflict/);
+      assert.match(part,/insert into rmf_credit_ledger/);
+    }
+    const hook=readFileSync("app/api/stripe/webhook/route.ts","utf8");
+    assert.ok(hook.indexOf("await grantCredits(")<hook.indexOf("await markStripeEventProcessed("));
+    assert.match(hook,/stripeEventAlreadyProcessed\(event.id\)/);
+  });
+});

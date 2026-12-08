@@ -248,38 +248,35 @@ export async function grantCredits(
 ): Promise<number> {
   if (!Number.isInteger(amount) || amount <= 0) throw new Error("invalid_credit_grant");
   await ensureBillingSchema();
-  const sql = db();
   const reason = options.reason || "purchase";
   const countAsPurchased = options.countAsPurchased ?? reason === "purchase";
   const purchasedDelta = countAsPurchased ? amount : 0;
-
-  const existing = await sql`
-    select balance_after
-    from rmf_credit_ledger
-    where external_ref = ${externalRef}
-    limit 1
-  `;
-  if (existing.length) return Number(existing[0].balance_after);
-
-  const rows = await sql`
-    insert into rmf_credit_accounts (user_id, balance, lifetime_purchased, updated_at)
-    values (${userId}, ${amount}, ${purchasedDelta}, now())
-    on conflict (user_id) do update set
-      balance = rmf_credit_accounts.balance + ${amount},
-      lifetime_purchased = rmf_credit_accounts.lifetime_purchased + ${purchasedDelta},
-      updated_at = now()
-    returning balance
-  `;
-  const balance = Number(rows[0].balance);
-
-  await sql`
-    insert into rmf_credit_ledger (
-      user_id, delta, balance_after, reason, external_ref, metadata, created_at
-    ) values (
-      ${userId}, ${amount}, ${balance}, ${reason}, ${externalRef}, ${sql.json(metadata as any)}, now()
-    )
-  `;
-  return balance;
+  // Serialize duplicate grants; balance and audit receipt commit or roll back together.
+  return db().begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${externalRef}::text, 0))`;
+    const existing = await tx`select user_id, delta, reason, balance_after from rmf_credit_ledger where external_ref = ${externalRef} limit 1`;
+    if (existing.length) {
+      if (existing[0].user_id !== userId || Number(existing[0].delta) !== amount || existing[0].reason !== reason) {
+        throw new Error("credit_reference_conflict");
+      }
+      return Number(existing[0].balance_after);
+    }
+    const rows = await tx`
+      insert into rmf_credit_accounts (user_id, balance, lifetime_purchased, updated_at)
+      values (${userId}, ${amount}, ${purchasedDelta}, now())
+      on conflict (user_id) do update set
+        balance = rmf_credit_accounts.balance + ${amount},
+        lifetime_purchased = rmf_credit_accounts.lifetime_purchased + ${purchasedDelta},
+        updated_at = now()
+      returning balance
+    `;
+    const balance = Number(rows[0].balance);
+    await tx`
+      insert into rmf_credit_ledger (user_id, delta, balance_after, reason, external_ref, metadata, created_at)
+      values (${userId}, ${amount}, ${balance}, ${reason}, ${externalRef}, ${tx.json(metadata as any)}, now())
+    `;
+    return balance;
+  });
 }
 
 /** Idempotent optional signup grant via the same grantCredits ledger (not a Stripe purchase). Set RMF_SIGNUP_CREDITS=0 to disable. */
@@ -386,39 +383,34 @@ export async function consumeCredits(
 ): Promise<{ ok: boolean; balance: number }> {
   if (!Number.isInteger(amount) || amount <= 0) throw new Error("invalid_credit_cost");
   await ensureBillingSchema();
-  const sql = db();
-
-  if (externalRef) {
-    const existing = await sql`
-      select balance_after
-      from rmf_credit_ledger
-      where external_ref = ${externalRef}
-      limit 1
+  return db().begin(async (tx) => {
+    if (externalRef) {
+      await tx`select pg_advisory_xact_lock(hashtextextended(${externalRef}::text, 0))`;
+      const existing = await tx`select user_id, delta, reason, action, balance_after from rmf_credit_ledger where external_ref = ${externalRef} limit 1`;
+      if (existing.length) {
+        if (existing[0].user_id !== userId || Number(existing[0].delta) !== -amount || existing[0].reason !== "usage" || existing[0].action !== action) {
+          throw new Error("credit_reference_conflict");
+        }
+        return { ok: true, balance: Number(existing[0].balance_after) };
+      }
+    }
+    const rows = await tx`
+      update rmf_credit_accounts
+      set balance = balance - ${amount}, lifetime_spent = lifetime_spent + ${amount}, updated_at = now()
+      where user_id = ${userId} and balance >= ${amount}
+      returning balance
     `;
-    if (existing.length) return { ok: true, balance: Number(existing[0].balance_after) };
-  }
-
-  const rows = await sql`
-    update rmf_credit_accounts
-    set balance = balance - ${amount},
-        lifetime_spent = lifetime_spent + ${amount},
-        updated_at = now()
-    where user_id = ${userId}
-      and balance >= ${amount}
-    returning balance
-  `;
-
-  if (!rows.length) return { ok: false, balance: await creditBalance(userId) };
-  const balance = Number(rows[0].balance);
-
-  await sql`
-    insert into rmf_credit_ledger (
-      user_id, delta, balance_after, reason, action, external_ref, created_at
-    ) values (
-      ${userId}, ${-amount}, ${balance}, 'usage', ${action}, ${externalRef || null}, now()
-    )
-  `;
-  return { ok: true, balance };
+    if (!rows.length) {
+      const current = await tx`select balance from rmf_credit_accounts where user_id=${userId} limit 1`;
+      return { ok: false, balance: current.length ? Number(current[0].balance) : 0 };
+    }
+    const balance = Number(rows[0].balance);
+    await tx`
+      insert into rmf_credit_ledger (user_id, delta, balance_after, reason, action, external_ref, created_at)
+      values (${userId}, ${-amount}, ${balance}, 'usage', ${action}, ${externalRef || null}, now())
+    `;
+    return { ok: true, balance };
+  });
 }
 
 export async function getEntitlements(userId: string) {
@@ -449,6 +441,12 @@ export async function getEntitlements(userId: string) {
 export async function hasEntitlement(userId: string, feature = PREMIUM_FEATURE): Promise<boolean> {
   const entitlements = await getEntitlements(userId);
   return entitlements.features.includes(feature);
+}
+
+export async function stripeEventAlreadyProcessed(eventId: string): Promise<boolean> {
+  await ensureBillingSchema();
+  const rows = await db()`select event_id from rmf_stripe_events where event_id=${eventId} limit 1`;
+  return rows.length > 0;
 }
 
 export async function markStripeEventProcessed(eventId: string, eventType: string): Promise<boolean> {
