@@ -13,6 +13,7 @@ export default function OAuthConsentPage() {
     if (typeof window === "undefined") return null;
     const q = new URLSearchParams(window.location.search);
     return {
+      mcpRequest: q.get("mcp_request") || "",
       clientId: q.get("client_id") || "",
       redirectUri: q.get("redirect_uri") || "",
       state: q.get("state") || "",
@@ -33,7 +34,7 @@ export default function OAuthConsentPage() {
         setStatus("Supabase public auth environment variables are not configured.");
         return;
       }
-      if (!params?.clientId || !params.redirectUri) {
+      if (!params?.mcpRequest && (!params?.clientId || !params.redirectUri)) {
         setStatus("Missing OAuth authorization request.");
         return;
       }
@@ -69,7 +70,12 @@ export default function OAuthConsentPage() {
       setStatus("Your sign-in session expired. Sign in again.");
       return;
     }
-    const response = await fetch("/api/oauth/approve", {
+    const response = params.mcpRequest
+      ? await fetch("/api/customer/oauth/approve", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ request_id: params.mcpRequest, decision: "allow" })
+      })
+      : await fetch("/api/oauth/approve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -88,7 +94,20 @@ export default function OAuthConsentPage() {
     window.location.assign(result.redirect_url);
   }
 
-  function deny() {
+  async function deny() {
+    if (params?.mcpRequest && supabase) {
+      const { data } = await supabase.auth.getSession();
+      const token = data.session?.access_token;
+      if (!token) { setStatus("Sign in again to finish the authorization request."); return; }
+      const response = await fetch("/api/customer/oauth/approve", {
+        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify({ request_id: params.mcpRequest, decision: "deny" })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (response.ok && result.redirect_url) window.location.assign(result.redirect_url);
+      else setStatus("Authorization request expired or unavailable.");
+      return;
+    }
     if (!params?.redirectUri) return;
     const url = new URL(params.redirectUri);
     url.searchParams.set("error", "access_denied");
@@ -113,8 +132,8 @@ export default function OAuthConsentPage() {
       {ready && (
         <div className="card">
           <h2>Allow ChatGPT to access your Rate My Face account?</h2>
-          <p>Requested scopes: {params?.scope || "profile"}</p>
-          <p>This lets the GPT retrieve and save only your own Rate My Face personalization data.</p>
+          <p>Requested scopes: {params?.mcpRequest ? "Your account entitlements and personal evidence" : params?.scope || "profile"}</p>
+          <p>{params?.mcpRequest ? "This lets the plugin read your own Rate My Face account data and use existing account credits for paid evidence tools. It cannot purchase credits or access the owner’s controls." : "This lets the GPT retrieve and save only your own Rate My Face personalization data."}</p>
           <div style={{ display: "flex", gap: 12 }}>
             <button onClick={approve}>Allow</button>
             <button onClick={deny}>Deny</button>

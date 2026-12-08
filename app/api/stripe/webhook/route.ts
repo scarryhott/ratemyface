@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import Stripe from "stripe";
-import { grantCredits, markStripeEventProcessed, saveStripeCustomer, setSubscriptionState, stripe, stripeWebhookConfigured, userIdForStripeCustomer, userIdForStripeSubscription } from "../../../../lib/stripeBilling";
+import { grantCredits, markStripeEventProcessed, stripeEventAlreadyProcessed, saveStripeCustomer, setSubscriptionState, stripe, stripeWebhookConfigured, userIdForStripeCustomer, userIdForStripeSubscription } from "../../../../lib/stripeBilling";
 
 export const runtime = "nodejs";
 function objectId(value: string | { id?: string } | null | undefined): string | null { if (typeof value === "string") return value; if (value && typeof value.id === "string") return value.id; return null; }
@@ -25,8 +25,7 @@ export async function POST(request: NextRequest) {
   catch (error) { console.error("Stripe webhook signature verification failed", error); return NextResponse.json({ ok: false, error: "invalid_stripe_signature" }, { status: 400 }); }
 
   try {
-    const fresh = await markStripeEventProcessed(event.id, event.type);
-    if (!fresh) return NextResponse.json({ received: true, duplicate: true });
+    if (await stripeEventAlreadyProcessed(event.id)) return NextResponse.json({ received: true, duplicate: true });
     switch (event.type) {
       case "checkout.session.completed":
       case "checkout.session.async_payment_succeeded": {
@@ -47,6 +46,9 @@ export async function POST(request: NextRequest) {
       case "customer.subscription.deleted": await syncSubscription(event.data.object as Stripe.Subscription); break;
       default: break;
     }
-    return NextResponse.json({ received: true });
+    // Do not mark a failed fulfillment as processed: Stripe must be able to retry.
+    // The transactional grant is keyed by Checkout Session ID, including concurrent deliveries.
+    const fresh = await markStripeEventProcessed(event.id, event.type);
+    return NextResponse.json({ received: true, ...(fresh ? {} : { duplicate: true }) });
   } catch (error) { console.error("Stripe webhook processing failed", event.type, error); return NextResponse.json({ ok: false, error: "webhook_processing_failed" }, { status: 500 }); }
 }
