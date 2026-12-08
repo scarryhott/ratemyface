@@ -13,7 +13,7 @@
     "test:control-plane": "node --experimental-strip-types --test lib/unifiedControlPlane.test.ts",
     "test:closure": "node --experimental-strip-types --test lib/codexAgentIdentity.test.ts lib/businessClosure.test.ts lib/closureRuntime.test.ts",
     "test": "npm run verify:protected && npm run test:account-learning && npm run test:rls && npm run test:control-plane && npm run test:closure && npm run test:customer-mcp",
-    "test:customer-mcp": "node --experimental-strip-types --test lib/customerMcpPolicy.test.ts"
+    "test:customer-mcp": "node --experimental-strip-types --test lib/customerMcpPolicy.test.ts lib/signupCreditPolicy.test.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.26.0",

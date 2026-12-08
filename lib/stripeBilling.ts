@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { configuredSignupCredits, existingGrantMatches } from "./signupCreditPolicy";
 import { db, ensureMemorySchema, newSchemaSlot, runOncePerDbClient } from "./db";
 
 let stripeClient: Stripe | null = null;
@@ -51,13 +52,9 @@ export function creditsPerPack(): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 100;
 }
 
-/** Optional one-time non-purchase OAuth bootstrap (0 disables). Default 100 for Account Learning testing. */
+/** One-time non-purchase OAuth trial. Set RMF_SIGNUP_CREDITS=0 to disable. */
 export function signupCredits(): number {
-  const raw = process.env.RMF_SIGNUP_CREDITS;
-  if (raw === undefined || raw.trim() === "") return 100;
-  const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed < 0) return 100;
-  return parsed;
+  return configuredSignupCredits(process.env.RMF_SIGNUP_CREDITS);
 }
 
 export async function ensureBillingSchema(): Promise<void> {
@@ -256,8 +253,14 @@ export async function grantCredits(
     await tx`select pg_advisory_xact_lock(hashtextextended(${externalRef}::text, 0))`;
     const existing = await tx`select user_id, delta, reason, balance_after from rmf_credit_ledger where external_ref = ${externalRef} limit 1`;
     if (existing.length) {
-      if (existing[0].user_id !== userId || Number(existing[0].delta) !== amount || existing[0].reason !== reason) {
-        throw new Error("credit_reference_conflict");
+      if (!existingGrantMatches({ userId, amount, reason, externalRef }, {
+        userId: String(existing[0].user_id), amount: Number(existing[0].delta), reason: String(existing[0].reason)
+      })) throw new Error("credit_reference_conflict");
+      // The signup allowance can change over time. A prior grant remains final,
+      // with no top-up, clawback, or error; return the actual current balance.
+      if (reason === "signup_grant") {
+        const current = await tx`select balance from rmf_credit_accounts where user_id=${userId} limit 1`;
+        return current.length ? Number(current[0].balance) : 0;
       }
       return Number(existing[0].balance_after);
     }

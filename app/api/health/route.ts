@@ -15,6 +15,7 @@ import {
 } from "../../../lib/personalIntelligenceEvidence";
 import { SOCIAL_PROVIDER_OAUTH } from "../../../lib/providerConnections";
 import {
+  signupCredits,
   stripeCreditsPriceConfigured,
   stripePriceConfigured,
   stripeSecretConfigured,
@@ -40,6 +41,7 @@ export async function GET() {
     credit_model: {
       enabled_in_code: true,
       credits_per_pack: 100,
+      signup_bootstrap_credits: signupCredits(),
       metered_memory_cost: 1,
       compare_authenticated_test_cost: COMPARE_TEST_ACTION_COST,
       compare_me_to_me_cost: COMPARE_ACTION_COST,
