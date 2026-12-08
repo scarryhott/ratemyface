@@ -39,6 +39,14 @@ export async function currentOAuthUser(request: NextRequest): Promise<Authentica
     // Database/OAuth bridge may not be configured yet; fall through to direct Supabase token validation.
   }
 
+  return currentSupabaseUser(request);
+}
+
+/** Validate a first-party Supabase session only, not a legacy GPT or MCP token. */
+export async function currentSupabaseUser(request: NextRequest): Promise<AuthenticatedUser | null> {
+  const match = (request.headers.get("authorization") || "").match(/^Bearer\s+(.+)$/i);
+  if (!match) return null;
+  const token = match[1];
   const url = supabaseUrl();
   const key = supabasePublishableKey();
   if (!url || !key) return null;
