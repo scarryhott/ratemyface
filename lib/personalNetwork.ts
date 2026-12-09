@@ -1,5 +1,7 @@
 import { db, isUndefinedTableError, newSchemaSlot, runOncePerDbClient } from "./db";
 import { ensureBillingSchema } from "./stripeBilling";
+import { mergeProfile } from "./customerProfilePolicy";
+import { hasPreferencePayload } from "./accountLearningShape";
 
 const schemaSlot = newSchemaSlot();
 export const PERSONAL_ACTION_COST = 1;
@@ -42,7 +44,37 @@ export async function profile(userId: string) {
     return r[0] || null;
   });
 }
-export async function updateProfile(userId:string, patch:Record<string,unknown>) { await ensurePersonalNetworkSchema(); const sql=db(); const current=await profile(userId); const merged={...(current?.profile||{}),...patch}; const r=await sql`insert into rmf_personal_profiles(user_id,profile,updated_at) values(${userId},${sql.json(merged as any)},now()) on conflict(user_id) do update set profile=excluded.profile,updated_at=now() returning profile,updated_at`; return r[0]; }
+/** All account surfaces share this serialized, atomic profile + legacy memory write. */
+export async function updateProfile(userId: string, patch: Record<string, unknown>, editSource?: "website" | "customer_mcp") {
+  await ensurePersonalNetworkSchema();
+  return db().begin(async tx => {
+    await tx`select pg_advisory_xact_lock(hashtextextended(${"rmf-profile:" + userId}::text, 0))`;
+    const current = await tx`select profile from rmf_personal_profiles where user_id=${userId} limit 1`;
+    const legacy = await tx`select context from rmf_user_context where user_id=${userId} limit 1`;
+    const base = hasPreferencePayload(current[0]?.profile) ? current[0].profile : (legacy[0]?.context ?? current[0]?.profile ?? {});
+    const merged = mergeProfile(base, patch);
+    const consent = merged.consent_personalization === true;
+    const consentHistory = merged.consent_history === true;
+    const result = await tx`insert into rmf_personal_profiles(user_id,profile,updated_at)
+      values(${userId},${tx.json(merged as any)},now())
+      on conflict(user_id) do update set profile=excluded.profile,updated_at=now()
+      returning profile,updated_at`;
+    await tx`insert into rmf_users(id,consent_personalization,consent_history,updated_at)
+      values(${userId},${consent},${consentHistory},now())
+      on conflict(id) do update set
+        consent_personalization=case when ${Object.prototype.hasOwnProperty.call(merged,"consent_personalization")} then excluded.consent_personalization else rmf_users.consent_personalization end,
+        consent_history=case when ${Object.prototype.hasOwnProperty.call(merged,"consent_history")} then excluded.consent_history else rmf_users.consent_history end,
+        updated_at=now()`;
+    await tx`insert into rmf_user_context(user_id,context,updated_at)
+      values(${userId},${tx.json(merged as any)},now())
+      on conflict(user_id) do update set context=excluded.context,updated_at=now()`;
+    if (editSource) {
+      await tx`insert into rmf_interactions(user_id,kind,summary,data)
+        values(${userId},'preference','Updated personal preferences',${tx.json({source:editSource,changed_keys:Object.keys(patch.preferences as object || {})})})`;
+    }
+    return result[0];
+  });
+}
 export async function saveInteraction(userId:string, kind:string, summary:string, data:Record<string,unknown>) { await ensurePersonalNetworkSchema(); const sql=db(); const r=await sql`insert into rmf_interactions(user_id,kind,summary,data) values(${userId},${kind},${summary},${sql.json(data as any)}) returning id,created_at`; return r[0]; }
 export async function history(userId: string, limit=20) {
   const sql = db();

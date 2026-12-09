@@ -7,6 +7,8 @@ import { PERSONAL_INTELLIGENCE_ACTION_COST } from "../../../../lib/personalIntel
 import { customerForAccessToken } from "../../../../lib/customerMcpOAuth";
 import { CHATGPT_CLIENT_ID, CUSTOMER_SCOPE, RESOURCE_METADATA_PATH, customerAuthChallenge, entitlementDenied } from "../../../../lib/customerMcpPolicy";
 import { getEntitlements } from "../../../../lib/stripeBilling";
+import { readCustomerProfile, readCustomerHistory, saveCustomerPreferences } from "../../../../lib/customerAccountData";
+import { saveInteraction } from "../../../../lib/personalNetwork";
 import { databaseConfigured, withDatabaseTimeout } from "../../../../lib/db";
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -45,6 +47,34 @@ const handler = createMcpHandler(server => {
       return out({ ok: true, ...entitlements, required_credits_per_personal_action: PERSONAL_INTELLIGENCE_ACTION_COST });
     } catch { return out({ ok: false, error: "service_unavailable" }, true); }
   });
+  server.registerTool("get_personal_profile", {
+    title:"Read Your Saved Profile", description:"Retrieve the signed-in user's saved Rate My Face preferences across chats. Existing data is free to view. Do not invent preferences if found is false.",
+    inputSchema:{}, annotations:readAnnotations, _meta:security
+  },async(_args,extra)=>{
+    const userId=authenticatedUser(extra.authInfo); if(!userId)return authRequired();
+    try{return out({ok:true,...await readCustomerProfile(userId),credits_charged:0});}
+    catch{return out({ok:false,error:"service_unavailable"},true);}
+  });
+  server.registerTool("get_saved_personal_history", {
+    title:"Read Saved History and Recommendations", description:"Retrieve the signed-in user's saved history and recommendations. Does not create analysis or consume credits.",
+    inputSchema:{limit:z.number().int().min(1).max(50).optional()}, annotations:readAnnotations, _meta:security
+  },async({limit},extra)=>{
+    const userId=authenticatedUser(extra.authInfo); if(!userId)return authRequired();
+    try{return out({ok:true,...await readCustomerHistory(userId,limit||20),credits_charged:0});}
+    catch{return out({ok:false,error:"service_unavailable"},true);}
+  });
+  server.registerTool("update_personal_preferences", {
+    title:"Save Your Personal Preferences", description:"Save or correct explicitly requested preferences across future chats and the website. Requires the user's express consent. Does not generate new analysis or spend credits.",
+    inputSchema:{consent_personalization:z.literal(true),preferences:z.record(z.unknown())}, annotations:paidAnnotations, _meta:security
+  },async(args,extra)=>{
+    const userId=authenticatedUser(extra.authInfo); if(!userId)return authRequired();
+    try{const result=await saveCustomerPreferences(userId,args,"customer_mcp");return out(result,!result.ok);}
+    catch{return out({ok:false,error:"service_unavailable"},true);}
+  });
+  server.registerTool("save_personal_observation", {
+    title:"Save Your Analysis Observation", description:"Save a user-approved text summary of an already completed appearance analysis or observation to the customer's history. Costs one existing credit. No raw image, new analysis, or medical claim.",
+    inputSchema:{consent_history:z.literal(true),kind:z.enum(["analysis","observation"]),summary:z.string().trim().min(1).max(1000)}, annotations:paidAnnotations, _meta:security
+  },async({kind,summary},extra)=>metered(extra.authInfo,"save_observation",id=>saveInteraction(id,kind,summary,{source:"customer_mcp",consent_history:true})));
   server.registerTool("personal_ask_history", {
     title: "Ask Your Personal History", description: "Read your own stored Rate My Face history. Uses one existing account credit.",
     inputSchema: { question: z.string().trim().min(1).max(500), limit: z.number().int().min(1).max(12).optional() },

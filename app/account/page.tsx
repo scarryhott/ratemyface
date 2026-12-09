@@ -2,6 +2,7 @@
 
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
 import { useEffect, useState } from "react";
+import PersonalDashboard from "../../components/account/PersonalDashboard";
 
 type Entitlements = {
   ok: true;
@@ -213,6 +214,8 @@ export default function CustomerAccountPage() {
           </div>
         </section>
       )}
+
+      {session && <PersonalDashboard key={session.user.id} token={session.access_token}/>}
 
       <section className="accountFeatureGrid" aria-label="Paid Rate My Face features">
         {PAID_FEATURES.map(([number, title, description]) => (
